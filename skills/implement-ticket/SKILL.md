@@ -10,15 +10,15 @@ description: Implements a ticket end to end in the current session, or by spawni
 - Both modes run this same skill. Local mode executes the workflow in this session; spawn mode hands the new session a prompt naming this skill, and that session recognises itself as the ticket's agent and self-selects local mode - so the guardrails reach whichever session executes.
 - One agent per ticket. A live agent already named after the ticket almost certainly means the ticket is being worked - re-triggering would re-assign, re-plan, and collide with its worktree, so the mode script stops instead. This is also the recursion backstop: if self-detection ever failed, the dispatched session halts here instead of prompting itself.
 - The workflow must run from the ticket's repo - the worktree is created relative to it, and a spawned session inherits only cwd.
-- The diff is reviewed against the plan before any MR exists, by a context that didn't write it. The plan critics review intent; the shortcuts that become debt are taken at implementation time, and the implementer's own context will defend them.
-- The session's model is the reasoning tier - plan author, critics, and diff reviewers all run on it. Only the implementer runs lower, at the tier the plan records (plan-ticket's references/model-tiers.md).
+- An MR involving judgement calls has its diff reviewed against the plan before the MR exists, by a context that didn't write it. The shortcuts that become debt are taken at implementation time, and the implementer's own context will defend them.
+- The session's model plans, and by default implements and reviews. An MR can go to a different model, decided when that MR starts and the code is in front of you - a CSS fix doesn't need the session's strongest model, and a hard feature may need a stronger one.
 
 ## Parameters
 
 | Param | Required | Notes |
 |-------|----------|-------|
 | `ticket_id` | yes | Ticket ID; the script uppercases it. Names the spawned agent and tab, with the repo's name prefixed for a bare issue number (`agent-skills-42`) since Herdr names are unique across all workspaces. In the tracker's own form (`ABC-123`, `#42`) - Step 2 works out which tracker |
-| `model` | no | Spawn mode only; passed to spawn-agent verbatim - never guess a value the user didn't give. It sets the spawned session's model, not the implementer's tier (see Essential Principles). When the mode comes back `local`, say it can't apply to an already-running session and continue locally |
+| `model` | no | Spawn mode only; passed to spawn-agent verbatim - never guess a value the user didn't give. It sets the spawned session's model, and the user's choice for the work. When the mode comes back `local`, say it can't apply to an already-running session and continue locally |
 
 Arguments are positional - `ticket_id` first, then `model`: `/implement-ticket ABC-123 sonnet`. There is no flag for choosing the mode; the script decides it from where it runs.
 
@@ -58,16 +58,16 @@ Key-only because in spawn mode this session isn't the one doing the work: the ex
 
 Execute in this session, loading the tracker's skill (e.g. use-jira, use-gh) for ticket operations and the forge skill (use-glab for GitLab, use-gh for GitHub) for MRs - "MR" below means either forge's merge/pull request. Starting, linking, and finishing a ticket mean different things per tracker - some have no In Progress status - so follow the tracker's skill where it defines them.
 
-1. Start the ticket: assign it to the user and, where the tracker has one, move it to In Progress - if it's already assigned to someone else, ask before taking it
+1. If the ticket is assigned to someone else, ask before working on it
 2. Create a new worktree for the ticket, including dependency install and any env bootstrapping the project requires. A worktree for the ticket already existing means an earlier run - reuse it if clean, ask if it has uncommitted changes
-3. If this is a bug (by the tracker's issue type or labels), validate the issue described in the ticket before changing anything
-4. Produce an implementation plan using /plan-ticket
-5. For each MR in the plan's stack, in order - a High finding on MR 1 after MR 2 is built forces a rebase, so finish one before starting the next:
-   1. Implement it: in Claude Code, create an implementation workflow from the plan's tasks for this MR and start it, giving each implementation agent the model mapped from the plan's `implementation_tier`; in a harness without workflow orchestration, work through the tasks directly in this session
-   2. Review the diff against the plan per references/diff-review.md and apply its gate - nothing opens with a High outstanding
+3. Produce an implementation plan using /plan-ticket, which reproduces bugs as part of its research. If it returns a proposed split instead of a plan, stop and relay the split - the ticket needs restructuring before anything is implemented. If the user asked to approve the plan, stop for that too
+4. Start the ticket: assign it to the user and, where the tracker has one, move it to In Progress. This comes after planning so a ticket that gets split isn't left in progress
+5. For each MR in the plan's stack, in order - a blocking finding on MR 1 after MR 2 is built forces a rebase, so finish one before starting the next:
+   1. Implement it, in this session or with subagents as the work warrants. Where the harness lets subagents take a model, you can use a different one from the session's - a cheaper model for contained, well-specified work like a CSS fix, a stronger one for an MR that needs more judgement. If the user named a model for the work, ask before moving off it
+   2. Where the MR warrants it, review the diff against the plan per references/diff-review.md - nothing opens with a blocking finding outstanding
    3. Commit, push, and open the MR, linked to the ticket as the tracker's skill describes. Where the tracker closes tickets from merge keywords (GitHub, GitLab, Linear), only the MR that completes the ticket uses a closing reference - earlier ones in a stack reference it without closing, or merging the first would close the ticket early. Never commit the plan file - it's working state for this workflow, not part of the change, and it would land in the MR diff as reviewer noise
 6. If the change is visual, drive the app as a logged-in user and capture screenshots/videos of the changes, attaching them to the MR(s). If a skill covers starting or signing into the app, use it rather than improvising the login
-7. Summarise your changes, then stop and wait for the user's review
+7. Summarise your changes, including the model each MR was implemented on, then stop and wait for the user's review
 
 Stop and ask the user if anything needs clarification.
 
@@ -87,7 +87,7 @@ Report the tab label, handle, and model (when one was requested), and that the a
 
 ## Success Criteria
 
-- Local: ticket started (assigned, and In Progress where the tracker has it), worktree created, plan produced and executed, each diff reviewed against the plan with no High open, MR(s) open, summary delivered - then stopped for review, nothing merged.
+- Local: ticket started (assigned, and In Progress where the tracker has it), worktree created, plan produced and executed, diffs reviewed where warranted with no blocking finding open, MR(s) open, summary delivered - then stopped for review, nothing merged. Or, when planning returned a split, the split relayed and nothing implemented.
 - Spawn: one new background (unfocused) tab labelled `$NAME`, cwd matching the invoking repo, the task delivered there without blocking this session - no orphans, no duplicate agent for a ticket already in flight.
 - Invalid input (no repo, bad ticket ID) stopped the skill before any tab was created.
 
@@ -95,4 +95,4 @@ Report the tab label, handle, and model (when one was requested), and that the a
 
 | Reference | Purpose |
 |-----------|---------|
-| references/diff-review.md | The two diff reviewers (conformance, architect), their gate, and how to run them. |
+| references/diff-review.md | When to review an MR's diff, the reviewer's brief, and acting on findings. |
